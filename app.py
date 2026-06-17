@@ -19,6 +19,7 @@ der Burst-Modus die robuste Wahl.
 """
 
 import time
+import random
 import datetime as dt
 
 import pandas as pd
@@ -80,6 +81,19 @@ burst_seconds = st.sidebar.slider(
 max_wallets = st.sidebar.number_input(
     "Max. Wallets pro Scan (begrenzt API-Last)", min_value=5, max_value=500, value=50, step=5
 )
+max_feed_hits = st.sidebar.slider(
+    "Market-Maker-Filter: max. Feed-Treffer", min_value=1, max_value=200, value=10,
+    help="Adressen, die im Sammelfenster oefter als dieser Wert im Trade-Feed auftauchen, "
+         "gelten als Market-Maker/Bot und werden gar nicht erst analysiert. "
+         "Niedriger = strenger.",
+)
+skip_seen = st.sidebar.toggle(
+    "Bereits gezeigte Wallets ueberspringen", value=True,
+    help="Sorgt dafuer, dass jeder Scan moeglichst neue Adressen liefert statt immer dieselben.",
+)
+if st.sidebar.button("Gezeigte Wallets zuruecksetzen"):
+    st.session_state["seen_addresses"] = set()
+    st.sidebar.success("Zuruckgesetzt.")
 
 st.sidebar.header("Qualitaet")
 require_quality = st.sidebar.toggle(
@@ -138,9 +152,27 @@ if st.button("Live sammeln & scannen", type="primary"):
                 "oder die Sammeldauer erhoehen.")
         st.stop()
 
-    # Adressen in Einfuege-Reihenfolge (mischt vielhandelnde und seltene Wallets,
-    # damit nicht nur Market-Maker im max_wallets-Limit landen).
-    addresses = list(seen.keys())[: int(max_wallets)]
+    # --- Kandidaten-Auswahl ---
+    # 1) Offensichtliche Market-Maker (sehr viele Feed-Treffer) aussortieren.
+    dropped_mm = [a for a, info in seen.items() if info["count"] > max_feed_hits]
+    candidates = [a for a, info in seen.items() if info["count"] <= max_feed_hits]
+
+    # 2) Bereits in dieser Session gezeigte Adressen ueberspringen (fuer Abwechslung).
+    already = st.session_state.setdefault("seen_addresses", set())
+    if skip_seen:
+        fresh = [a for a in candidates if a not in already]
+        # Falls nach dem Filtern nichts mehr uebrig ist, Skip ignorieren.
+        candidates = fresh if fresh else candidates
+
+    # 3) Mischen, damit nicht immer dieselben (zuerst eingetroffenen) Adressen kommen.
+    random.shuffle(candidates)
+    addresses = candidates[: int(max_wallets)]
+    already.update(addresses)
+
+    if not addresses:
+        st.info("Nach dem Market-Maker-Filter keine Kandidaten uebrig. "
+                "Filter lockern (hoeherer Wert) oder Sammeldauer erhoehen.")
+        st.stop()
 
     # Schritt 2: Profile berechnen (mit Fortschritt).
     scan_progress = st.progress(0.0, text="Analysiere Wallets ...")
@@ -205,7 +237,8 @@ if st.button("Live sammeln & scannen", type="primary"):
     df_view.sort_values("Score", ascending=False, inplace=True)
 
     st.subheader(f"{len(df_view)} Wallet(s) nach Filter "
-                 f"(von {len(rows)} analysierten, {len(seen)} live gesehen)")
+                 f"(von {len(rows)} analysierten · {len(seen)} live gesehen · "
+                 f"{len(dropped_mm)} als Market-Maker uebersprungen)")
 
     show_cols = [c for c in df_view.columns if c != "_profile"]
     st.dataframe(
